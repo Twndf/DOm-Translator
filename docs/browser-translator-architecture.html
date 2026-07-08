@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Browser Translator - Lightweight Architecture</title>
+    <style>
+      @page {
+        margin: 18mm 16mm;
+      }
+
+      body {
+        color: #172033;
+        font-family: "DejaVu Sans", Arial, sans-serif;
+        font-size: 10.5pt;
+        line-height: 1.5;
+      }
+
+      h1,
+      h2,
+      h3 {
+        color: #102a43;
+        page-break-after: avoid;
+      }
+
+      h1 {
+        border-bottom: 2px solid #486581;
+        font-size: 23pt;
+        margin: 0 0 8mm;
+        padding-bottom: 4mm;
+      }
+
+      h2 {
+        border-bottom: 1px solid #bcccdc;
+        font-size: 15pt;
+        margin-top: 8mm;
+        padding-bottom: 1.5mm;
+      }
+
+      h3 {
+        font-size: 12pt;
+        margin-top: 5mm;
+      }
+
+      pre {
+        background: #f0f4f8;
+        border: 1px solid #bcccdc;
+        font-size: 8.8pt;
+        padding: 3mm;
+        white-space: pre-wrap;
+      }
+
+      code {
+        font-family: "DejaVu Sans Mono", Consolas, monospace;
+      }
+
+      table {
+        border-collapse: collapse;
+        font-size: 9.5pt;
+        margin: 4mm 0;
+        width: 100%;
+      }
+
+      th,
+      td {
+        border: 1px solid #bcccdc;
+        padding: 2mm;
+        vertical-align: top;
+      }
+
+      th {
+        background: #f0f4f8;
+      }
+
+      .note {
+        background: #f0f4f8;
+        border-left: 4px solid #486581;
+        margin: 4mm 0;
+        padding: 3mm;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Browser Translator: lightweight architecture</h1>
+
+    <p>
+      Browser Translator is a small open-source Chrome Manifest V3 extension developed by one
+      person. The architecture is intentionally simple: no monorepo, no enterprise layers, no DDD,
+      no CQRS and no speculative plugin system.
+    </p>
+
+    <div class="note">
+      The goal is a clean foundation that is easy to understand and extend without turning the MVP
+      into an enterprise project.
+    </div>
+
+    <h2>Repository Structure</h2>
+    <pre><code>browser-translator/
+├─ src/
+│  ├─ background/
+│  ├─ content/
+│  ├─ popup/
+│  ├─ providers/
+│  ├─ storage/
+│  └─ shared/
+├─ docs/
+├─ manifest.json
+├─ package.json
+├─ vite.config.ts
+├─ tsconfig.json
+├─ eslint.config.js
+├─ README.md
+├─ ARCHITECTURE.md
+├─ MVP.md
+├─ LICENSE
+└─ .env.example</code></pre>
+
+    <h2>Module Responsibilities</h2>
+    <table>
+      <tr>
+        <th>Module</th>
+        <th>Responsibility</th>
+      </tr>
+      <tr>
+        <td><code>src/background</code></td>
+        <td>Translation queue, cache lookup, provider communication and message handling.</td>
+      </tr>
+      <tr>
+        <td><code>src/content</code></td>
+        <td>Collect visible text, filter unsupported text, replace translations and restore originals.</td>
+      </tr>
+      <tr>
+        <td><code>src/popup</code></td>
+        <td>Target language selection and translate/restore commands.</td>
+      </tr>
+      <tr>
+        <td><code>src/providers</code></td>
+        <td><code>TranslationProvider</code> interface and provider implementations.</td>
+      </tr>
+      <tr>
+        <td><code>src/storage</code></td>
+        <td>Small wrappers around <code>chrome.storage</code> for settings and translation cache.</td>
+      </tr>
+      <tr>
+        <td><code>src/shared</code></td>
+        <td>Shared types, typed messages, constants and small utilities.</td>
+      </tr>
+    </table>
+
+    <h2>Data Flow</h2>
+    <pre><code>Popup
+  -> Background
+  -> Content Script collects TextRecord[]
+  -> Background TranslationQueue
+  -> TranslationCache
+  -> TranslationProvider
+  -> TranslationCache save
+  -> Content Script applies TranslationResult[]</code></pre>
+
+    <h2>Core Types</h2>
+    <pre><code>interface TextRecord {
+  readonly id: string;
+  readonly kind: 'text-node' | 'attribute';
+  readonly originalText: string;
+  readonly currentText: string;
+  readonly targetLanguage: string;
+  readonly nodePath: string;
+  readonly attributeName?: 'placeholder' | 'title' | 'alt' | 'aria-label';
+  readonly translated: boolean;
+}
+
+interface TranslationRequest {
+  readonly requestId: string;
+  readonly sourceLanguage: string | 'auto';
+  readonly targetLanguage: string;
+  readonly records: readonly TextRecord[];
+  readonly createdAt: number;
+}
+
+interface TranslationResult {
+  readonly requestId: string;
+  readonly recordId: string;
+  readonly originalText: string;
+  readonly translatedText: string;
+  readonly targetLanguage: string;
+  readonly fromCache: boolean;
+}</code></pre>
+
+    <h2>Provider Boundary</h2>
+    <p>
+      The content script never imports a provider. Replacing the mock provider with LibreTranslate,
+      DeepL or another service should only affect <code>src/providers</code> and background wiring.
+    </p>
+    <pre><code>interface TranslationProvider {
+  readonly name: string;
+
+  translateBatch(input: {
+    readonly requestId: string;
+    readonly sourceLanguage: string | 'auto';
+    readonly targetLanguage: string;
+    readonly records: readonly TextRecord[];
+  }): Promise&lt;readonly TranslationResult[]&gt;;
+}</code></pre>
+
+    <h2>Typed Messages</h2>
+    <p>
+      Message names live in one place: <code>src/shared/messages.ts</code>. Popup, background and
+      content communicate through typed message unions instead of scattered string literals.
+    </p>
+
+    <h2>Queue</h2>
+    <p>The MVP queue is intentionally small. It supports:</p>
+    <ul>
+      <li>debounce</li>
+      <li>request id</li>
+      <li>batch size limit</li>
+      <li>cache lookup before provider calls</li>
+      <li>ignoring stale responses</li>
+    </ul>
+
+    <h2>Cache</h2>
+    <p>The cache key is:</p>
+    <pre><code>hash(originalText + targetLanguage)</code></pre>
+    <p>
+      Cache entries are stored in <code>chrome.storage.local</code> and include an expiration time.
+    </p>
+
+    <h2>DOM Rules</h2>
+    <p>The collector supports:</p>
+    <ul>
+      <li>text nodes</li>
+      <li><code>placeholder</code></li>
+      <li><code>title</code></li>
+      <li><code>alt</code></li>
+      <li><code>aria-label</code></li>
+    </ul>
+
+    <p>The text filter skips:</p>
+    <ul>
+      <li><code>script</code>, <code>style</code>, <code>code</code>, <code>pre</code></li>
+      <li>empty strings</li>
+      <li>numbers</li>
+      <li>URLs</li>
+      <li><code>.notranslate</code></li>
+      <li><code>[translate="no"]</code></li>
+    </ul>
+
+    <h2>MVP Only</h2>
+    <p>The project does not currently design for:</p>
+    <ul>
+      <li>Firefox or Safari</li>
+      <li>OCR</li>
+      <li>AI models or local LLMs</li>
+      <li>backend proxy</li>
+      <li>telemetry or analytics</li>
+      <li>cloud sync</li>
+      <li>glossaries or user dictionaries</li>
+      <li>complex plugin systems</li>
+    </ul>
+
+    <h2>Why This Approach</h2>
+    <p>
+      This structure keeps the codebase small while preserving the important boundaries:
+      provider-independent content script, typed messaging, simple storage wrappers and separate DOM
+      collection/replacement modules. It is enough for a maintainable MVP without unnecessary
+      architecture.
+    </p>
+  </body>
+</html>
